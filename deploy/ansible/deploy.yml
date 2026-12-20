@@ -1,0 +1,335 @@
+---
+- name: Deploy TankHop (Docker + Nginx access sidecar)
+  hosts: tankhop
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Load default variables (lowest precedence so group_vars and -e always override)
+      ansible.builtin.set_fact:
+        tankhop_app_dir: "{{ tankhop_app_dir | default('/opt/tankhop') }}"
+        tankhop_bind_host: "{{ tankhop_bind_host | default('0.0.0.0') }}"
+        tankhop_app_port: "{{ tankhop_app_port | default(8000) }}"
+        tankhop_nginx_port: "{{ tankhop_nginx_port | default(7830) }}"
+        tankhop_nginx_image: "{{ tankhop_nginx_image | default('nginx:latest') }}"
+        tankhop_nginx_server_name: "{{ tankhop_nginx_server_name | default('_') }}"
+        tankhop_basic_auth_realm: "{{ tankhop_basic_auth_realm | default('TankHop Restricted Access') }}"
+        tankhop_basic_auth_user: "{{ tankhop_basic_auth_user | default('tankhop') }}"
+        # basic_auth: nginx asks for a password (direct public access).
+        # upstream_proxy: nginx only accepts the Anthology entry server, which
+        # enforces the platform login before forwarding (path-mounted app).
+        tankhop_access_mode: "{{ tankhop_access_mode | default('basic_auth') }}"
+        tankhop_proxy_allow_cidr: "{{ tankhop_proxy_allow_cidr | default('') }}"
+        # Path prefix the app is served under when fronted by a proxy that
+        # strips it (e.g. "/ext/tankhop"); empty for the site root.
+        tankhop_force_script_name: "{{ tankhop_force_script_name | default('') }}"
+        tankhop_django_allowed_hosts: "{{ tankhop_django_allowed_hosts | default('*') }}"
+        tankhop_workers: "{{ tankhop_workers | default(2) }}"
+        tankhop_gunicorn_threads: "{{ tankhop_gunicorn_threads | default(2) }}"
+        tankhop_gunicorn_timeout: "{{ tankhop_gunicorn_timeout | default(60) }}"
+        tankhop_auto_import_fuel_csv: "{{ tankhop_auto_import_fuel_csv | default(true) }}"
+        tankhop_fuel_price_strategy: "{{ tankhop_fuel_price_strategy | default('min') }}"
+        tankhop_maptiler_api_key: "{{ tankhop_maptiler_api_key | default('') }}"
+        tankhop_ors_api_key: "{{ tankhop_ors_api_key | default('') }}"
+        tankhop_osrm_base_url: "{{ tankhop_osrm_base_url | default('https://router.project-osrm.org') }}"
+        tankhop_routing_timeout_seconds: "{{ tankhop_routing_timeout_seconds | default(10.0) }}"
+        tankhop_pypi_index_url: "{{ tankhop_pypi_index_url | default('https://pypi.org/simple') }}"
+        tankhop_manage_firewall: "{{ tankhop_manage_firewall | default(true) }}"
+
+    - name: Validate the access configuration
+      ansible.builtin.assert:
+        that:
+          - tankhop_access_mode in ['basic_auth', 'upstream_proxy']
+          - tankhop_access_mode != 'upstream_proxy' or tankhop_proxy_allow_cidr | length > 0
+          - tankhop_access_mode != 'basic_auth' or tankhop_basic_auth_password is defined
+          - tankhop_access_mode != 'basic_auth' or (tankhop_basic_auth_password | string | length) >= 8
+          - tankhop_access_mode != 'basic_auth' or tankhop_basic_auth_password != "CHANGE_ME_STRONG_PASSWORD"
+        fail_msg: >-
+          basic_auth: set `tankhop_basic_auth_password` (>= 8 chars) in
+          deploy/ansible/group_vars/all.yml or pass `-e tankhop_basic_auth_password=...`.
+          upstream_proxy: set `tankhop_proxy_allow_cidr` (the entry server's
+          address, e.g. "203.0.113.10").
+      no_log: true
+
+    - name: Verify Docker CLI is installed
+      ansible.builtin.command: docker --version
+      changed_when: false
+
+    - name: Verify Docker Compose v2 plugin is available
+      ansible.builtin.command: docker compose version
+      changed_when: false
+
+    - name: Check whether OpenSSL is available on target host
+      ansible.builtin.command: openssl version
+      register: openssl_check
+      failed_when: false
+      changed_when: false
+
+  tasks:
+    # -------------------------------------------------------------------------
+    # 1. Application directory & source sync
+    # -------------------------------------------------------------------------
+    - name: Ensure application and nginx directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ tankhop_app_dir }}"
+        - "{{ tankhop_app_dir }}/nginx"
+
+    - name: Sync TankHop root project files
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../{{ item }}"
+        dest: "{{ tankhop_app_dir }}/{{ item }}"
+        mode: preserve
+      loop:
+        - manage.py
+        - pyproject.toml
+        - README.md
+        - Dockerfile
+        - .dockerignore
+        - docker-entrypoint.sh
+        - docker-compose.yml
+
+    - name: Sync TankHop Python package directories idempotently
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../{{ item }}/"
+        dest: "{{ tankhop_app_dir }}/{{ item }}/"
+        mode: preserve
+      loop:
+        - tankhop
+        - stations
+        - routing
+        - optimizer
+        - api
+
+    - name: Ensure Docker entrypoint is executable
+      ansible.builtin.file:
+        path: "{{ tankhop_app_dir }}/docker-entrypoint.sh"
+        mode: "0755"
+
+    - name: Check if local fuel prices CSV exists
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../../fuel-prices-for-be-assessment.csv"
+      delegate_to: localhost
+      become: false
+      register: local_fuel_csv
+
+    - name: Copy fuel prices CSV when available locally
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../fuel-prices-for-be-assessment.csv"
+        dest: "{{ tankhop_app_dir }}/fuel-prices-for-be-assessment.csv"
+        mode: "0644"
+      when: local_fuel_csv.stat.exists
+
+    # -------------------------------------------------------------------------
+    # 2. Persistent Django secret key & container environment file
+    # -------------------------------------------------------------------------
+    - name: Check for existing Django secret key on target host
+      ansible.builtin.stat:
+        path: "{{ tankhop_app_dir }}/.secret_key"
+      register: remote_secret_key_file
+
+    - name: Generate Django secret key on first deploy
+      ansible.builtin.shell: |
+        python3 -c "import secrets; print(secrets.token_urlsafe(50), end='')" > "{{ tankhop_app_dir }}/.secret_key"
+        chmod 600 "{{ tankhop_app_dir }}/.secret_key"
+      args:
+        executable: /bin/bash
+      when: not remote_secret_key_file.stat.exists
+      no_log: true
+
+    - name: Read persisted Django secret key
+      ansible.builtin.slurp:
+        src: "{{ tankhop_app_dir }}/.secret_key"
+      register: secret_key_b64
+      no_log: true
+
+    - name: Set Django secret key fact
+      ansible.builtin.set_fact:
+        tankhop_django_secret_key: "{{ secret_key_b64.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Write /opt/tankhop/.env from template
+      ansible.builtin.template:
+        src: templates/env.j2
+        dest: "{{ tankhop_app_dir }}/.env"
+        mode: "0600"
+      no_log: true
+
+    # -------------------------------------------------------------------------
+    # 3. Configure Nginx access sidecar files
+    # -------------------------------------------------------------------------
+    - name: Generate APR1 password hash for Nginx Basic Auth
+      ansible.builtin.command:
+        cmd: openssl passwd -apr1 -stdin
+        stdin: "{{ tankhop_basic_auth_password }}"
+      register: htpasswd_hash
+      changed_when: false
+      when:
+        - tankhop_access_mode == 'basic_auth'
+        - openssl_check.rc == 0
+      no_log: true
+
+    - name: Generate APR1 password hash locally if openssl missing on target
+      ansible.builtin.command:
+        cmd: openssl passwd -apr1 -stdin
+        stdin: "{{ tankhop_basic_auth_password }}"
+      delegate_to: localhost
+      become: false
+      register: htpasswd_hash_local
+      changed_when: false
+      when:
+        - tankhop_access_mode == 'basic_auth'
+        - openssl_check.rc != 0
+      no_log: true
+
+    - name: Set APR1 password hash fact
+      when: tankhop_access_mode == 'basic_auth'
+      ansible.builtin.set_fact:
+        tankhop_htpasswd_hash: >-
+          {{ (htpasswd_hash.stdout if openssl_check.rc == 0 else htpasswd_hash_local.stdout) | trim }}
+      no_log: true
+
+    - name: Write Nginx htpasswd file for container mount
+      when: tankhop_access_mode == 'basic_auth'
+      ansible.builtin.copy:
+        content: "{{ tankhop_basic_auth_user }}:{{ tankhop_htpasswd_hash }}\n"
+        dest: "{{ tankhop_app_dir }}/nginx/.htpasswd"
+        mode: "0644"
+      register: htpasswd_file
+      no_log: true
+
+    - name: Write Nginx reverse proxy config
+      ansible.builtin.template:
+        src: templates/tankhop.nginx.docker.conf.j2
+        dest: "{{ tankhop_app_dir }}/nginx/tankhop.conf"
+        mode: "0644"
+      register: nginx_conf_file
+
+    - name: Write Docker Compose Nginx sidecar override
+      ansible.builtin.template:
+        src: templates/docker-compose.nginx.yml.j2
+        dest: "{{ tankhop_app_dir }}/docker-compose.nginx.yml"
+        mode: "0644"
+      register: nginx_compose_file
+
+    # -------------------------------------------------------------------------
+    # 4. Build and start TankHop + Nginx access sidecar via Docker Compose
+    # -------------------------------------------------------------------------
+    - name: Build and start TankHop and Nginx sidecar via Docker Compose
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build --remove-orphans
+        chdir: "{{ tankhop_app_dir }}"
+      environment:
+        PYPI_INDEX_URL: "{{ tankhop_pypi_index_url }}"
+      register: compose_up
+      changed_when: >-
+        ('Created' in compose_up.stdout) or
+        ('Recreated' in compose_up.stdout) or
+        ('Started' in compose_up.stdout) or
+        ('Built' in compose_up.stderr | default(''))
+
+    - name: Reload Nginx sidecar when auth or proxy config changed
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml -f docker-compose.nginx.yml exec -T nginx nginx -s reload
+        chdir: "{{ tankhop_app_dir }}"
+      when:
+        - htpasswd_file.changed or nginx_conf_file.changed
+        - not (compose_up.changed)
+
+    # -------------------------------------------------------------------------
+    # 5. Ensure firewalld allows external Nginx port (when firewalld is active)
+    # -------------------------------------------------------------------------
+    - name: Check if firewalld is active
+      ansible.builtin.command: firewall-cmd --state
+      register: firewalld_state
+      failed_when: false
+      changed_when: false
+      when: tankhop_manage_firewall | bool
+
+    - name: Open TankHop Nginx port in firewalld if needed
+      ansible.builtin.shell: |
+        set -euo pipefail
+        PORT_SPEC="{{ tankhop_nginx_port }}/tcp"
+        if ! firewall-cmd --query-port="$PORT_SPEC" >/dev/null 2>&1; then
+          firewall-cmd --permanent --add-port="$PORT_SPEC"
+          firewall-cmd --reload
+          echo "ADDED"
+        fi
+      args:
+        executable: /bin/bash
+      register: fw_result
+      changed_when: "'ADDED' in fw_result.stdout"
+      when:
+        - tankhop_manage_firewall | bool
+        - (firewalld_state.stdout | default('') | trim) == 'running'
+
+    # -------------------------------------------------------------------------
+    # 6. Verify Nginx access control & proxied API
+    # -------------------------------------------------------------------------
+    - name: Verify unauthenticated request through Nginx returns 401
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tankhop_nginx_port }}/"
+        method: GET
+        status_code: 401
+      register: unauth_probe
+      until: unauth_probe.status == 401
+      retries: 15
+      delay: 2
+      when: tankhop_access_mode == 'basic_auth'
+
+    # The host itself is not on the allow-list, so it is refused like any
+    # other stray client; the app is reached directly on its loopback port.
+    - name: Verify requests from non-allowed clients are refused
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tankhop_nginx_port }}/"
+        method: GET
+        status_code: 403
+      register: refused_probe
+      until: refused_probe.status == 403
+      retries: 15
+      delay: 2
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    - name: Verify the app answers health on its loopback port
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tankhop_app_port }}/api/v1/health/"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: loopback_health_probe
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    - name: Verify authenticated request through Nginx returns 200 health JSON
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tankhop_nginx_port }}/api/v1/health/"
+        method: GET
+        user: "{{ tankhop_basic_auth_user }}"
+        password: "{{ tankhop_basic_auth_password }}"
+        force_basic_auth: true
+        status_code: 200
+        return_content: true
+      register: auth_health_probe
+      no_log: true
+      when: tankhop_access_mode == 'basic_auth'
+
+    - name: Verify authenticated request to interactive planner UI returns 200
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tankhop_nginx_port }}/"
+        method: GET
+        user: "{{ tankhop_basic_auth_user }}"
+        password: "{{ tankhop_basic_auth_password }}"
+        force_basic_auth: true
+        status_code: 200
+      no_log: true
+      when: tankhop_access_mode == 'basic_auth'
+
+    - name: Display deployment summary
+      ansible.builtin.debug:
+        msg:
+          - "TankHop deployed successfully (access mode: {{ tankhop_access_mode }})"
+          - "Listening port: {{ tankhop_nginx_port }}{% if tankhop_access_mode == 'basic_auth' %} (Basic Auth user: {{ tankhop_basic_auth_user }}){% else %} (only {{ tankhop_proxy_allow_cidr }} may connect){% endif %}"
+          - "Health check: {{ (auth_health_probe.json if tankhop_access_mode == 'basic_auth' else loopback_health_probe.json) | default({}) }}"
+          - "Refused-client status: HTTP {{ (unauth_probe.status if tankhop_access_mode == 'basic_auth' else refused_probe.status) | default('n/a') }}"

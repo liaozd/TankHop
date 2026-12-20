@@ -1,0 +1,15 @@
+services:
+  nginx:
+    image: {{ tankhop_nginx_image }}
+    container_name: tankhop-nginx
+    restart: unless-stopped
+    depends_on:
+      tankhop:
+        condition: service_healthy
+    ports:
+      - "0.0.0.0:{{ tankhop_nginx_port }}:80"
+    volumes:
+      - {{ tankhop_app_dir }}/nginx/tankhop.conf:/etc/nginx/conf.d/default.conf:ro
+{% if tankhop_access_mode == 'basic_auth' %}
+      - {{ tankhop_app_dir }}/nginx/.htpasswd:/etc/nginx/.htpasswd:ro
+{% endif %}

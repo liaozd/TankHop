@@ -1,0 +1,47 @@
+# Managed by Ansible — TankHop Dockerized Nginx access sidecar
+{% if tankhop_access_mode == 'basic_auth' %}
+# Direct access: every request needs the shared password.
+{% else %}
+# Path-mounted behind the Anthology platform: only its entry server may
+# connect (it enforces the platform login before forwarding). The app is
+# told it is served at the platform origin under the configured prefix.
+{% endif %}
+server {
+    listen 80;
+    server_name {{ tankhop_nginx_server_name }};
+
+{% if tankhop_access_mode == 'basic_auth' %}
+    auth_basic "{{ tankhop_basic_auth_realm }}";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+{% else %}
+    allow {{ tankhop_proxy_allow_cidr }};
+    deny all;
+{% endif %}
+
+    client_max_body_size 4m;
+
+    gzip on;
+    gzip_min_length 1024;
+    gzip_comp_level 5;
+    gzip_types text/plain text/css application/json application/geo+json application/javascript;
+
+    location / {
+        proxy_pass http://tankhop:8000;
+        proxy_http_version 1.1;
+{% if tankhop_access_mode == 'basic_auth' %}
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+{% else %}
+        # The entry server addresses this host by IP; the app expects its
+        # public name. The client scheme is forwarded by the entry server.
+        proxy_set_header Host {{ tankhop_django_allowed_hosts.split(',')[0] | trim }};
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+{% endif %}
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Connection "";
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+}

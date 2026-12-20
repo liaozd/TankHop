@@ -1,0 +1,47 @@
+---
+# Copy to deploy/ansible/group_vars/all.yml (git-ignored) and customize secrets.
+
+tankhop_app_dir: /opt/tankhop
+tankhop_bind_host: "127.0.0.1"
+tankhop_app_port: 18000
+
+# Access mode of the Nginx sidecar:
+#   basic_auth     — direct access, shared password (needs tankhop_basic_auth_*)
+#   upstream_proxy — only tankhop_proxy_allow_cidr may connect; the app is
+#                    mounted under a path of another site that enforces login
+#                    (set tankhop_bind_host to 127.0.0.1 so the app port
+#                    itself is not reachable from outside)
+tankhop_access_mode: basic_auth
+tankhop_proxy_allow_cidr: ""
+# Path prefix the app is served under (upstream_proxy), e.g. "/ext/tankhop"
+tankhop_force_script_name: ""
+
+# External Nginx port & Basic Auth credentials
+tankhop_nginx_port: 7830
+tankhop_nginx_server_name: "_"
+tankhop_htpasswd_path: /etc/nginx/.htpasswd_tankhop
+tankhop_basic_auth_realm: "TankHop Restricted Access"
+tankhop_basic_auth_user: tankhop
+tankhop_basic_auth_password: "CHANGE_ME_STRONG_PASSWORD"
+
+# Django / Gunicorn settings
+tankhop_django_allowed_hosts: "*"
+tankhop_workers: 2
+tankhop_gunicorn_threads: 2
+tankhop_gunicorn_timeout: 60
+
+# Optional MapTiler Cloud basemap key (https://cloud.maptiler.com/)
+tankhop_maptiler_api_key: ""
+
+# Fuel CSV & Routing provider settings
+tankhop_auto_import_fuel_csv: true
+tankhop_fuel_price_strategy: min
+tankhop_ors_api_key: ""
+tankhop_osrm_base_url: "https://router.project-osrm.org"
+tankhop_routing_timeout_seconds: 10.0
+
+# Optional PyPI mirror for faster Docker builds (e.g., https://pypi.tuna.tsinghua.edu.cn/simple)
+tankhop_pypi_index_url: "https://pypi.org/simple"
+
+# Open port in firewalld automatically when firewalld is running
+tankhop_manage_firewall: true
