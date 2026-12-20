@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+db.sqlite3
+db.sqlite3-journal
+db.sqlite3-wal
+db.sqlite3-shm
+# Docker / Ansible local secrets & inventories
+deploy/ansible/inventory.local.ini
+deploy/ansible/group_vars/all.yml
+deploy/ansible/group_vars/local.yml
+deploy/ansible/*.local.*
+*.local.ini
+*.local.yml
+.env
+.docker.env
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+*.egg-info/
+dist/
+build/
+# Local data assessment files
+fuel-prices-for-be-assessment.csv

@@ -1,0 +1,1739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer-when-downgrade" />
+  <title>{% if payload %}TankHop — {{ payload.start.label }} to {{ payload.finish.label }}{% else %}TankHop — USA Optimal Fuel Route Planner{% endif %}</title>
+  <link
+    rel="stylesheet"
+    href="/static/api/vendor/leaflet/leaflet.css"
+  />
+  <style>
+    :root {
+      --bg-canvas: #0b1120;
+      --surface-glass: rgba(15, 23, 42, 0.90);
+      --surface-card: rgba(30, 41, 59, 0.72);
+      --surface-card-hover: rgba(30, 41, 59, 0.96);
+      --surface-input: rgba(15, 23, 42, 0.85);
+      --border-subtle: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(148, 163, 184, 0.32);
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-blue: #3b82f6;
+      --accent-blue-hover: #2563eb;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-rose: #f43f5e;
+      --shadow-panel: 0 20px 50px rgba(2, 6, 23, 0.55), 0 4px 16px rgba(2, 6, 23, 0.35);
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100dvh;
+      z-index: 1;
+      background: #0f172a;
+    }
+
+    /* Floating Left Planner & Results Sidebar */
+    .sidebar {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      bottom: 16px;
+      width: 424px;
+      max-width: calc(100vw - 32px);
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface-glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-panel);
+      overflow: hidden;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+
+    .sidebar.collapsed {
+      transform: translateX(calc(-100% - 24px));
+      pointer-events: none;
+    }
+
+    .sidebar-header {
+      padding: 18px 20px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: linear-gradient(180deg, rgba(30, 41, 59, 0.65) 0%, rgba(15, 23, 42, 0.1) 100%);
+      flex-shrink: 0;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb 0%, #10b981 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      line-height: 1.15;
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #a7f3d0;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.30);
+      border-radius: 999px;
+      padding: 4px 10px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-emerald);
+      box-shadow: 0 0 8px var(--accent-emerald);
+    }
+
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px 24px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+    }
+
+    .sidebar-scroll::-webkit-scrollbar { width: 6px; }
+    .sidebar-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.28);
+      border-radius: 999px;
+    }
+
+    /* Route Planner Form & Searchable Combobox */
+    .planner-form {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .inputs-group {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .inputs-group::before {
+      content: "";
+      position: absolute;
+      left: 20px;
+      top: 26px;
+      bottom: 26px;
+      border-left: 2px dashed rgba(148, 163, 184, 0.32);
+      pointer-events: none;
+    }
+
+    .input-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .pin-indicator {
+      position: absolute;
+      left: 14px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 2px solid #0f172a;
+      z-index: 2;
+      flex-shrink: 0;
+      pointer-events: none;
+    }
+    .pin-indicator.pin-start {
+      background: var(--accent-emerald);
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+    }
+    .pin-indicator.pin-finish {
+      background: var(--accent-rose);
+      box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.35);
+    }
+
+    .loc-input {
+      width: 100%;
+      background: var(--surface-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      color: var(--text-primary);
+      font-size: 13.5px;
+      line-height: 1.3;
+      padding: 11px 44px 11px 42px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .loc-input.has-actions {
+      padding-right: 82px;
+    }
+
+    .loc-input::placeholder { color: var(--text-muted); }
+    .loc-input:focus {
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+    }
+
+    .input-actions {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      z-index: 3;
+    }
+
+    .dropdown-toggle-btn, .swap-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+    }
+    .dropdown-toggle-btn:hover, .swap-btn:hover {
+      color: var(--text-primary);
+      background: rgba(148, 163, 184, 0.16);
+    }
+    .dropdown-toggle-btn[aria-expanded="true"] svg {
+      transform: rotate(180deg);
+    }
+    .swap-btn {
+      border-color: var(--border-subtle);
+      background: rgba(30, 41, 59, 0.92);
+    }
+    .swap-btn:hover {
+      border-color: var(--accent-blue);
+      transform: rotate(180deg);
+    }
+
+    .combo-dropdown {
+      display: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 5px);
+      z-index: 1200;
+      background: #0f172a;
+      border: 1px solid rgba(148, 163, 184, 0.30);
+      border-radius: 11px;
+      box-shadow: 0 18px 40px rgba(2, 6, 23, 0.72);
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 5px;
+    }
+    .combo-dropdown.open { display: block; }
+
+    .combo-option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 13px;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .combo-option:hover, .combo-option.highlighted {
+      background: rgba(59, 130, 246, 0.24);
+    }
+    .combo-option-label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .combo-option-state {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--border-subtle);
+      border-radius: 5px;
+      padding: 2px 6px;
+      flex-shrink: 0;
+    }
+    .combo-empty {
+      padding: 10px 12px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .quick-routes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .quick-chip {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: rgba(30, 41, 59, 0.65);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .quick-chip:hover {
+      color: var(--text-primary);
+      border-color: rgba(59, 130, 246, 0.55);
+      background: rgba(37, 99, 235, 0.20);
+    }
+
+    .advanced-toggle {
+      background: none;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 2px 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      width: fit-content;
+    }
+    .advanced-toggle:hover { color: var(--text-primary); }
+
+    .advanced-panel {
+      display: none;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .advanced-panel.open { display: grid; }
+
+    .param-field label {
+      display: block;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .param-field input {
+      width: 100%;
+      background: var(--surface-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      color: var(--text-primary);
+      font-size: 13px;
+      padding: 7px 8px;
+      outline: none;
+      font-variant-numeric: tabular-nums;
+    }
+    .param-field input:focus { border-color: var(--accent-blue); }
+
+    .submit-btn {
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 11px 16px;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(135deg, #2563eb 0%, #3b82f6 55%, #0ea5e9 100%);
+      box-shadow: 0 8px 22px rgba(37, 99, 235, 0.35);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+    }
+    .submit-btn:hover {
+      filter: brightness(1.06);
+      transform: translateY(-1px);
+      box-shadow: 0 10px 26px rgba(37, 99, 235, 0.45);
+    }
+    .submit-btn:disabled {
+      opacity: 0.72;
+      cursor: wait;
+      transform: none;
+    }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: none;
+    }
+    .submit-btn.loading .spinner { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .inline-error {
+      display: none;
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.38);
+      color: #fecdd3;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .inline-error.visible { display: block; }
+
+    /* Results Container */
+    .results-section {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .results-section.hidden { display: none; }
+
+    .route-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .route-endpoints {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.35;
+    }
+    .route-endpoints .arrow { color: var(--accent-blue); margin: 0 5px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr 0.95fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .kpi-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 11px;
+      padding: 12px 13px;
+      min-width: 0;
+    }
+    .kpi-card.cost {
+      background: linear-gradient(145deg, rgba(16, 185, 129, 0.18) 0%, rgba(30, 41, 59, 0.75) 100%);
+      border-color: rgba(16, 185, 129, 0.36);
+    }
+    .kpi-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: var(--text-secondary);
+      margin-bottom: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .kpi-value {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .kpi-card.cost .kpi-value { color: #34d399; }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Interactive Price & Mileage Timeline */
+    .timeline-box {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 11px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .timeline-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .timeline-svg {
+      width: 100%;
+      height: 56px;
+      display: block;
+      overflow: visible;
+    }
+
+    .section-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--text-secondary);
+      margin: 0 0 10px 0;
+    }
+
+    .empty-stops-card {
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.30);
+      border-radius: 11px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      color: #d1fae5;
+      line-height: 1.5;
+    }
+
+    .stops-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .stop-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 11px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+    }
+    .stop-card:hover, .stop-card.active {
+      border-color: rgba(245, 158, 11, 0.75);
+      background: var(--surface-card-hover);
+      transform: translateX(2px);
+    }
+
+    .stop-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+
+    .stop-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .stop-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(245, 158, 11, 0.35);
+    }
+
+    .stop-title {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .price-pill {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .price-low { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .price-mid { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .price-high { background: rgba(244, 63, 94, 0.18); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.35); }
+
+    .stop-addr {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+      line-height: 1.4;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stop-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      row-gap: 4px;
+      column-gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stop-mile { color: var(--text-secondary); white-space: nowrap; }
+    .stop-buy { white-space: nowrap; }
+    .stop-buy strong { color: var(--text-primary); }
+    .stop-cost { font-weight: 800; color: #34d399; font-size: 13px; }
+
+    /* Footer Metadata & Actions */
+    .result-footer {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-chip {
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+
+    .action-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .action-btn {
+      text-decoration: none;
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 9px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-align: center;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .action-btn:hover {
+      border-color: var(--accent-blue);
+      background: rgba(37, 99, 235, 0.22);
+    }
+
+    /* Floating Top-Right Map Toolbar */
+    .map-toolbar {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toolbar-pill {
+      background: var(--surface-glass);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      box-shadow: 0 8px 24px rgba(2, 6, 23, 0.40);
+    }
+
+    .theme-btn, .icon-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .theme-btn:hover, .icon-btn:hover {
+      color: var(--text-primary);
+      background: rgba(148, 163, 184, 0.14);
+    }
+    .theme-btn.active {
+      background: var(--accent-blue);
+      color: #ffffff;
+    }
+
+    /* Welcome Floating Pill when no route is loaded */
+    .welcome-banner {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 900;
+      background: var(--surface-glass);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 10px 20px;
+      font-size: 13px;
+      color: var(--text-primary);
+      box-shadow: var(--shadow-panel);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      max-width: calc(100vw - 40px);
+    }
+    .welcome-banner.hidden { display: none; }
+
+    /* Custom Leaflet Markers & Popups */
+    .tankhop-pin {
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      color: #ffffff;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 4px 14px rgba(2, 6, 23, 0.45);
+      transition: transform 0.15s ease;
+    }
+    .tankhop-pin:hover { transform: scale(1.16); }
+    .tankhop-pin.pin-stop {
+      width: 30px;
+      height: 30px;
+      font-size: 12px;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+    }
+    .tankhop-pin.pin-start {
+      width: 28px;
+      height: 28px;
+      font-size: 12px;
+      background: linear-gradient(135deg, #10b981, #059669);
+    }
+    .tankhop-pin.pin-finish {
+      width: 28px;
+      height: 28px;
+      font-size: 12px;
+      background: linear-gradient(135deg, #f43f5e, #e11d48);
+    }
+
+    .leaflet-popup-content-wrapper {
+      background: #0f172a !important;
+      color: #f8fafc !important;
+      border: 1px solid rgba(148, 163, 184, 0.25) !important;
+      border-radius: 12px !important;
+      box-shadow: 0 14px 36px rgba(2, 6, 23, 0.55) !important;
+    }
+    .leaflet-popup-tip {
+      background: #0f172a !important;
+    }
+    .leaflet-popup-content {
+      margin: 14px 16px !important;
+      max-width: 280px !important;
+      font-size: 12.5px !important;
+      line-height: 1.5 !important;
+      word-break: break-word !important;
+    }
+    .leaflet-container a.leaflet-popup-close-button {
+      color: #94a3b8 !important;
+    }
+    .leaflet-control-zoom {
+      border: 1px solid var(--border-subtle) !important;
+      border-radius: 10px !important;
+      overflow: hidden;
+      box-shadow: 0 8px 20px rgba(2, 6, 23, 0.35) !important;
+    }
+    .leaflet-control-zoom a {
+      background: var(--surface-glass) !important;
+      color: var(--text-primary) !important;
+      border-bottom-color: var(--border-subtle) !important;
+    }
+    .leaflet-control-zoom a:hover {
+      background: rgba(30, 41, 59, 0.95) !important;
+    }
+    .leaflet-control-attribution {
+      background: rgba(15, 23, 42, 0.72) !important;
+      color: #94a3b8 !important;
+      backdrop-filter: blur(8px);
+    }
+    .leaflet-control-attribution a { color: #cbd5e1 !important; }
+
+    @media (max-width: 768px) {
+      .sidebar {
+        width: calc(100vw - 24px);
+        top: 12px;
+        left: 12px;
+        bottom: 12px;
+      }
+      .map-toolbar {
+        top: auto;
+        bottom: 16px;
+        right: 12px;
+      }
+      .welcome-banner { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- Floating Left Sidebar -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-header">
+      <div class="brand-row">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2C12 2 5 10.2 5 15a7 7 0 0 0 14 0c0-4.8-7-13-7-13Z"/>
+              <path d="M9.5 15.5h5"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">TankHop</div>
+            <div class="brand-sub">USA Optimal Fuel Route Planner</div>
+          </div>
+        </div>
+        <div class="status-pill" title="Active contiguous USA fuel stations in SQLite">
+          <span class="status-dot"></span>
+          <span>{{ stations_loaded }} Stations</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-scroll">
+      <form id="planner-form" class="planner-form" method="get" action="/api/v1/route-fuel/map" autocomplete="off">
+        <div class="inputs-group">
+          <div class="input-row" id="start-combo">
+            <span class="pin-indicator pin-start" title="Start"></span>
+            <input
+              id="start-input"
+              name="start"
+              type="text"
+              class="loc-input"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="start-dropdown"
+              placeholder="Start (select or type US city / ZIP)"
+              value="{{ form_start }}"
+            />
+            <div class="input-actions">
+              <button type="button" class="dropdown-toggle-btn" data-target="start" aria-label="Toggle start location options" aria-expanded="false" title="Choose USA start city">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+              </button>
+            </div>
+            <div id="start-dropdown" class="combo-dropdown" role="listbox" aria-label="Start location suggestions"></div>
+          </div>
+
+          <div class="input-row" id="finish-combo">
+            <span class="pin-indicator pin-finish" title="Finish"></span>
+            <input
+              id="finish-input"
+              name="finish"
+              type="text"
+              class="loc-input has-actions"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="finish-dropdown"
+              placeholder="Finish (select or type US city / ZIP)"
+              value="{{ form_finish }}"
+            />
+            <div class="input-actions">
+              <button type="button" class="dropdown-toggle-btn" data-target="finish" aria-label="Toggle finish location options" aria-expanded="false" title="Choose USA destination city">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+              </button>
+              <button type="button" id="swap-btn" class="swap-btn" title="Swap start and finish" aria-label="Swap start and finish">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>
+                </svg>
+              </button>
+            </div>
+            <div id="finish-dropdown" class="combo-dropdown" role="listbox" aria-label="Finish location suggestions"></div>
+          </div>
+        </div>
+
+        <div class="quick-routes" aria-label="Popular USA routes">
+          {% for route in popular_routes %}
+          <button
+            type="button"
+            class="quick-chip"
+            data-start="{{ route.start }}"
+            data-finish="{{ route.finish }}"
+          >{{ route.label }}</button>
+          {% endfor %}
+        </div>
+
+        <button type="button" id="advanced-toggle" class="advanced-toggle">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+          <span>Vehicle &amp; Corridor Settings ({{ form_max_range|floatformat:0 }} mi · {{ form_mpg|floatformat:0 }} MPG)</span>
+        </button>
+
+        <div id="advanced-panel" class="advanced-panel">
+          <div class="param-field">
+            <label for="range-input">Range (mi)</label>
+            <input id="range-input" name="max_range_miles" type="number" min="50" max="2000" step="10" value="{{ form_max_range|floatformat:0 }}" />
+          </div>
+          <div class="param-field">
+            <label for="mpg-input">MPG</label>
+            <input id="mpg-input" name="mpg" type="number" min="1" max="200" step="0.5" value="{{ form_mpg|floatformat:1 }}" />
+          </div>
+          <div class="param-field">
+            <label for="corridor-input">Corridor (mi)</label>
+            <input id="corridor-input" name="corridor_miles" type="number" min="0.5" max="50" step="0.5" value="{{ form_corridor|floatformat:1 }}" />
+          </div>
+        </div>
+
+        <button type="submit" id="submit-btn" class="submit-btn">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="submit-label">Optimize Fuel Route</span>
+        </button>
+
+        <div id="error-banner" class="inline-error" role="alert"></div>
+      </form>
+
+      <!-- Route Results Section -->
+      <section id="results-section" class="results-section {% if not payload %}hidden{% endif %}">
+        <div class="route-banner">
+          <div id="route-endpoints" class="route-endpoints">
+            {% if payload %}
+              <span>{{ payload.start.label }}</span>
+              <span class="arrow">&rarr;</span>
+              <span>{{ payload.finish.label }}</span>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card cost">
+            <div class="kpi-label">Total Fuel Cost</div>
+            <div id="kpi-cost" class="kpi-value">
+              {% if payload %}${{ payload.summary.total_fuel_cost_usd|floatformat:2 }}{% else %}--{% endif %}
+            </div>
+            <div id="kpi-gallons" class="kpi-sub">
+              {% if payload %}{{ payload.summary.total_gallons_consumed|floatformat:1 }} gal @ {{ payload.summary.vehicle_mpg|floatformat:0 }} MPG{% else %}--{% endif %}
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Distance</div>
+            <div id="kpi-distance" class="kpi-value">
+              {% if payload %}{{ payload.route.total_distance_miles|floatformat:0 }} mi{% else %}--{% endif %}
+            </div>
+            <div id="kpi-duration" class="kpi-sub">
+              {% if payload %}{{ payload.route.estimated_duration_minutes|floatformat:0 }} min{% else %}--{% endif %}
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Fuel Stops</div>
+            <div id="kpi-stops" class="kpi-value">
+              {% if payload %}{{ payload.summary.stop_count }}{% else %}--{% endif %}
+            </div>
+            <div id="kpi-latency" class="kpi-sub">
+              {% if payload %}{{ payload.metadata.response_time_ms|floatformat:1 }} ms{% else %}--{% endif %}
+            </div>
+          </div>
+        </div>
+
+        <div id="timeline-box" class="timeline-box" style="display: none;">
+          <div class="timeline-header">
+            <span>Route Fuel Price &amp; Mileage Timeline</span>
+            <span id="timeline-range-label">0 mi &rarr; -- mi</span>
+          </div>
+          <svg id="timeline-svg" class="timeline-svg" viewBox="0 0 360 56"></svg>
+        </div>
+
+        <h2 class="section-heading">
+          <span>Optimal Fuel Stops</span>
+          <span id="stops-subtitle"></span>
+        </h2>
+        <div id="stops-list" class="stops-list">
+          {% if payload %}
+            {% if payload.fuel_stops %}
+              {% for stop in payload.fuel_stops %}
+              <div class="stop-card" data-stop-idx="{{ forloop.counter0 }}">
+                <div class="stop-top">
+                  <div class="stop-left">
+                    <span class="stop-num">{{ forloop.counter }}</span>
+                    <span class="stop-title" title="{{ stop.name }}">{{ stop.name }}</span>
+                  </div>
+                  <span class="price-pill {% if stop.retail_price_usd <= 3.15 %}price-low{% elif stop.retail_price_usd <= 3.65 %}price-mid{% else %}price-high{% endif %}">
+                    ${{ stop.retail_price_usd|floatformat:3 }}/gal
+                  </span>
+                </div>
+                <div class="stop-addr">{{ stop.address }} &bull; {{ stop.city }}, {{ stop.state }}</div>
+                <div class="stop-bottom">
+                  <span class="stop-mile">Mile {{ stop.route_mile }} (+{{ stop.distance_from_route_miles }} mi)</span>
+                  <span class="stop-buy"><strong>{{ stop.gallons_to_buy|floatformat:2 }} gal</strong> &middot; <span class="stop-cost">${{ stop.stop_cost_usd|floatformat:2 }}</span></span>
+                </div>
+              </div>
+              {% endfor %}
+            {% else %}
+              <div class="empty-stops-card">
+                No intermediate fuel stops required! Your initial tank fill
+                (${{ payload.summary.initial_fuel_cost_usd|floatformat:2 }} for
+                {{ payload.summary.initial_fuel_gallons|floatformat:2 }} gal at
+                ${{ payload.summary.initial_fuel_price_usd|floatformat:3 }}/gal) covers the entire trip.
+              </div>
+            {% endif %}
+          {% endif %}
+        </div>
+
+        <div class="result-footer">
+          <div id="meta-strip" class="meta-strip"></div>
+          <div class="action-row">
+            <a id="json-link" class="action-btn" href="/api/v1/route-fuel/" target="_blank" rel="noopener">Raw JSON</a>
+            <button type="button" id="share-btn" class="action-btn">Copy Link</button>
+            <button type="button" id="geojson-btn" class="action-btn">GeoJSON</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Floating Top-Right Map Style & Panel Toolbar -->
+  <div
+    id="map-toolbar"
+    class="map-toolbar"
+    {% if maptiler_api_key %}data-maptiler-key="{{ maptiler_api_key }}"{% endif %}
+  >
+    <div class="toolbar-pill" role="group" aria-label="Map tile theme">
+      {% if maptiler_api_key %}
+      <button type="button" class="theme-btn" data-theme="mt-dark">Dark</button>
+      <button type="button" class="theme-btn active" data-theme="mt-streets">Streets</button>
+      <button type="button" class="theme-btn" data-theme="mt-hybrid">Satellite</button>
+      <button type="button" class="theme-btn" data-theme="osm">OSM</button>
+      {% else %}
+      <button type="button" class="theme-btn active" data-theme="dark">Dark</button>
+      <button type="button" class="theme-btn" data-theme="light">Light</button>
+      <button type="button" class="theme-btn" data-theme="osm">OSM</button>
+      {% endif %}
+    </div>
+    <div class="toolbar-pill">
+      <button type="button" id="fit-btn" class="icon-btn" title="Fit route in view">Fit</button>
+      <button type="button" id="toggle-sidebar-btn" class="icon-btn" title="Toggle planner sidebar">Panel</button>
+    </div>
+  </div>
+
+  <!-- Landing Welcome Banner -->
+  <div id="welcome-banner" class="welcome-banner {% if payload %}hidden{% endif %}">
+    <span class="status-dot"></span>
+    <span>Pick a popular USA route or enter any start &amp; finish to compute optimal fuel stops.</span>
+  </div>
+
+  {% if payload %}
+  {{ payload|json_script:"route-payload" }}
+  {% endif %}
+
+  <script src="/static/api/vendor/leaflet/leaflet.js"></script>
+  <script>
+    (function () {
+      const toolbarEl = document.getElementById('map-toolbar');
+      const MAPTILER_KEY = (toolbarEl && toolbarEl.dataset.maptilerKey) ? toolbarEl.dataset.maptilerKey.trim() : '';
+
+      const TILES = {
+        dark: {
+          url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+          attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+          crossOrigin: true
+        },
+        light: {
+          url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+          attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+          crossOrigin: true
+        },
+        osm: {
+          url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+          attribution: '&copy; OpenStreetMap contributors',
+          crossOrigin: false
+        }
+      };
+
+      if (MAPTILER_KEY) {
+        TILES['mt-dark'] = {
+          url: `https://api.maptiler.com/maps/dataviz-dark/{z}/{x}/{y}.png?key=${encodeURIComponent(MAPTILER_KEY)}`,
+          attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
+          crossOrigin: true
+        };
+        TILES['mt-streets'] = {
+          url: `https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=${encodeURIComponent(MAPTILER_KEY)}`,
+          attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
+          crossOrigin: true
+        };
+        TILES['mt-hybrid'] = {
+          url: `https://api.maptiler.com/maps/hybrid/{z}/{x}/{y}.jpg?key=${encodeURIComponent(MAPTILER_KEY)}`,
+          attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
+          crossOrigin: true
+        };
+      }
+
+      const map = L.map('map', { zoomControl: false }).setView([39.5, -98.35], 4);
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+      const defaultThemeKey = MAPTILER_KEY ? 'mt-streets' : 'dark';
+      let activeTileLayer = L.tileLayer(TILES[defaultThemeKey].url, {
+        maxZoom: 18,
+        attribution: TILES[defaultThemeKey].attribution,
+        crossOrigin: Boolean(TILES[defaultThemeKey].crossOrigin)
+      }).addTo(map);
+
+      let routeBounds = null;
+      let routeLayerGroup = L.layerGroup().addTo(map);
+      let stopMarkers = [];
+      let currentPayload = null;
+
+      const form = document.getElementById('planner-form');
+      const startInput = document.getElementById('start-input');
+      const finishInput = document.getElementById('finish-input');
+      const rangeInput = document.getElementById('range-input');
+      const mpgInput = document.getElementById('mpg-input');
+      const corridorInput = document.getElementById('corridor-input');
+      const submitBtn = document.getElementById('submit-btn');
+      const submitLabel = document.getElementById('submit-label');
+      const errorBanner = document.getElementById('error-banner');
+      const welcomeBanner = document.getElementById('welcome-banner');
+      const resultsSection = document.getElementById('results-section');
+      const stopsListEl = document.getElementById('stops-list');
+      const metaStripEl = document.getElementById('meta-strip');
+      const timelineBoxEl = document.getElementById('timeline-box');
+      const timelineSvgEl = document.getElementById('timeline-svg');
+      const timelineRangeLabelEl = document.getElementById('timeline-range-label');
+      const jsonLinkEl = document.getElementById('json-link');
+      const sidebarEl = document.getElementById('sidebar');
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function formatDuration(minutes) {
+        const total = Math.round(Number(minutes) || 0);
+        const h = Math.floor(total / 60);
+        const m = total % 60;
+        return h > 0 ? `${h}h ${m}m` : `${m} min`;
+      }
+
+      function priceTierClass(price) {
+        if (price <= 3.15) return 'price-low';
+        if (price <= 3.65) return 'price-mid';
+        return 'price-high';
+      }
+
+      function priceColorHex(price) {
+        if (price <= 3.15) return '#34d399';
+        if (price <= 3.65) return '#fbbf24';
+        return '#fb7185';
+      }
+
+      function makeDivIcon(cls, label) {
+        return L.divIcon({
+          className: '',
+          html: `<div class="tankhop-pin ${cls}">${escapeHtml(label)}</div>`,
+          iconSize: cls === 'pin-stop' ? [30, 30] : [28, 28],
+          iconAnchor: cls === 'pin-stop' ? [15, 15] : [14, 14]
+        });
+      }
+
+      function renderTimeline(data) {
+        const total = Number(data.route.total_distance_miles) || 1;
+        const stops = data.fuel_stops || [];
+        timelineRangeLabelEl.textContent = `0 mi → ${total.toFixed(0)} mi`;
+
+        const padX = 12;
+        const width = 360;
+        const usable = width - padX * 2;
+        const midY = 24;
+
+        let svgParts = [];
+        svgParts.push(`<line x1="${padX}" y1="${midY}" x2="${width - padX}" y2="${midY}" stroke="rgba(148,163,184,0.3)" stroke-width="3" stroke-linecap="round" />`);
+        svgParts.push(`<circle cx="${padX}" cy="${midY}" r="5" fill="#10b981" stroke="#ffffff" stroke-width="1.5"><title>Start: ${escapeHtml(data.start.label)}</title></circle>`);
+        svgParts.push(`<text x="${padX}" y="47" text-anchor="start" fill="#94a3b8" font-size="9.5">Start</text>`);
+
+        stops.forEach((s, idx) => {
+          const x = padX + Math.max(0.03, Math.min(0.97, s.route_mile / total)) * usable;
+          const color = priceColorHex(s.retail_price_usd);
+          svgParts.push(`<circle cx="${x.toFixed(1)}" cy="${midY}" r="5.5" fill="${color}" stroke="#0f172a" stroke-width="1.5" style="cursor:pointer" data-stop-idx="${idx}"><title>Stop #${idx + 1}: ${escapeHtml(s.name)} ($${Number(s.retail_price_usd).toFixed(3)}/gal @ mile ${s.route_mile})</title></circle>`);
+        });
+
+        const endX = width - padX;
+        svgParts.push(`<circle cx="${endX}" cy="${midY}" r="5" fill="#f43f5e" stroke="#ffffff" stroke-width="1.5"><title>Finish: ${escapeHtml(data.finish.label)}</title></circle>`);
+        svgParts.push(`<text x="${endX}" y="47" text-anchor="end" fill="#94a3b8" font-size="9.5">${total.toFixed(0)}mi</text>`);
+
+        timelineSvgEl.innerHTML = svgParts.join('');
+        timelineBoxEl.style.display = 'block';
+
+        timelineSvgEl.querySelectorAll('circle[data-stop-idx]').forEach((dot) => {
+          dot.addEventListener('click', () => focusStop(Number(dot.dataset.stopIdx)));
+        });
+      }
+
+      function renderRoute(data, pushHistory = true) {
+        currentPayload = data;
+        errorBanner.classList.remove('visible');
+        welcomeBanner.classList.add('hidden');
+        resultsSection.classList.remove('hidden');
+
+        // Update URL cleanly so links are immediately shareable
+        if (pushHistory && window.history && window.history.replaceState) {
+          const params = new URLSearchParams({
+            start: data.start.query,
+            finish: data.finish.query,
+            max_range_miles: String(data.summary.vehicle_max_range_miles),
+            mpg: String(data.summary.vehicle_mpg),
+            corridor_miles: corridorInput.value || '5.0'
+          });
+          window.history.replaceState(null, '', `/api/v1/route-fuel/map?${params.toString()}`);
+        }
+
+        jsonLinkEl.href = `/api/v1/route-fuel/?${new URLSearchParams({
+          start: data.start.query,
+          finish: data.finish.query,
+          max_range_miles: String(data.summary.vehicle_max_range_miles),
+          mpg: String(data.summary.vehicle_mpg),
+          corridor_miles: corridorInput.value || '5.0'
+        }).toString()}`;
+
+        document.getElementById('route-endpoints').innerHTML =
+          `<span>${escapeHtml(data.start.label)}</span><span class="arrow">&rarr;</span><span>${escapeHtml(data.finish.label)}</span>`;
+        document.getElementById('kpi-cost').textContent = `$${Number(data.summary.total_fuel_cost_usd).toFixed(2)}`;
+        document.getElementById('kpi-gallons').textContent =
+          `${Number(data.summary.total_gallons_consumed).toFixed(1)} gal @ ${Number(data.summary.vehicle_mpg).toFixed(0)} MPG`;
+        document.getElementById('kpi-distance').textContent = `${Number(data.route.total_distance_miles).toFixed(1)} mi`;
+        document.getElementById('kpi-duration').textContent = formatDuration(data.route.estimated_duration_minutes);
+        document.getElementById('kpi-stops').textContent = String(data.summary.stop_count);
+        document.getElementById('kpi-latency').textContent = `${Number(data.metadata.response_time_ms).toFixed(1)} ms`;
+
+        const stopCount = data.fuel_stops.length;
+        document.getElementById('stops-subtitle').textContent =
+          stopCount > 0 ? `${stopCount} optimal ${stopCount === 1 ? 'stop' : 'stops'}` : 'Single tank';
+
+        // Render stop cards
+        if (stopCount > 0) {
+          stopsListEl.innerHTML = data.fuel_stops.map((s, idx) => `
+            <div class="stop-card" data-stop-idx="${idx}">
+              <div class="stop-top">
+                <div class="stop-left">
+                  <span class="stop-num">${idx + 1}</span>
+                  <span class="stop-title" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</span>
+                </div>
+                <span class="price-pill ${priceTierClass(s.retail_price_usd)}">$${Number(s.retail_price_usd).toFixed(3)}/gal</span>
+              </div>
+              <div class="stop-addr">${escapeHtml(s.address)} &bull; ${escapeHtml(s.city)}, ${escapeHtml(s.state)}</div>
+              <div class="stop-bottom">
+                <span class="stop-mile">Mile ${Number(s.route_mile).toFixed(1)} (+${Number(s.distance_from_route_miles).toFixed(1)} mi)</span>
+                <span class="stop-buy"><strong>${Number(s.gallons_to_buy).toFixed(2)} gal</strong> &middot; <span class="stop-cost">$${Number(s.stop_cost_usd).toFixed(2)}</span></span>
+              </div>
+            </div>
+          `).join('');
+
+          stopsListEl.querySelectorAll('.stop-card').forEach((card) => {
+            card.addEventListener('click', () => focusStop(Number(card.dataset.stopIdx)));
+          });
+        } else {
+          stopsListEl.innerHTML = `
+            <div class="empty-stops-card">
+              No intermediate fuel stops required! Your initial tank fill
+              ($${Number(data.summary.initial_fuel_cost_usd).toFixed(2)} for
+              ${Number(data.summary.initial_fuel_gallons).toFixed(2)} gal at
+              $${Number(data.summary.initial_fuel_price_usd).toFixed(3)}/gal) covers the entire trip.
+            </div>
+          `;
+        }
+
+        // Metadata chips
+        metaStripEl.innerHTML = `
+          <span class="meta-chip">Engine: ${escapeHtml(data.metadata.routing_provider.toUpperCase())}</span>
+          <span class="meta-chip">${data.metadata.cache_hit ? 'Cache Hit (0 ext calls)' : `Live (${data.metadata.external_routing_calls} ext call)`}</span>
+          <span class="meta-chip">Start Fill: $${Number(data.summary.initial_fuel_cost_usd).toFixed(2)} @ $${Number(data.summary.initial_fuel_price_usd).toFixed(3)}</span>
+        `;
+
+        renderTimeline(data);
+        drawMapRoute(data);
+      }
+
+      function drawMapRoute(data) {
+        routeLayerGroup.clearLayers();
+        stopMarkers = [];
+        routeBounds = null;
+
+        const features = (data.route_map && data.route_map.geojson && data.route_map.geojson.features) || [];
+
+        features.forEach((feature) => {
+          const role = feature.properties.role;
+          if (role === 'route') {
+            const latlngs = feature.geometry.coordinates.map((c) => [c[1], c[0]]);
+            // Outer glow halo + crisp core route polyline
+            L.polyline(latlngs, { color: '#3b82f6', weight: 11, opacity: 0.22 }).addTo(routeLayerGroup);
+            const coreLine = L.polyline(latlngs, { color: '#60a5fa', weight: 4.5, opacity: 0.96 }).addTo(routeLayerGroup);
+            routeBounds = coreLine.getBounds();
+            map.fitBounds(routeBounds, { paddingTopLeft: [464, 60], paddingBottomRight: [56, 56], maxZoom: 12 });
+          } else if (role === 'start') {
+            const [lon, lat] = feature.geometry.coordinates;
+            L.marker([lat, lon], { icon: makeDivIcon('pin-start', 'A'), zIndexOffset: 600 })
+              .addTo(routeLayerGroup)
+              .bindPopup(`<strong>Start</strong><br/>${escapeHtml(feature.properties.label)}`);
+          } else if (role === 'finish') {
+            const [lon, lat] = feature.geometry.coordinates;
+            L.marker([lat, lon], { icon: makeDivIcon('pin-finish', 'B'), zIndexOffset: 600 })
+              .addTo(routeLayerGroup)
+              .bindPopup(`<strong>Finish</strong><br/>${escapeHtml(feature.properties.label)}`);
+          } else if (role === 'fuel_stop') {
+            const [lon, lat] = feature.geometry.coordinates;
+            const p = feature.properties;
+            const popupHtml =
+              `<div style="min-width:210px">` +
+                `<div style="font-weight:800;font-size:13.5px;margin-bottom:4px;color:#fbbf24;">Stop #${p.stop_number}: ${escapeHtml(p.name)}</div>` +
+                `<div style="color:#94a3b8;font-size:11.5px;margin-bottom:8px;">${escapeHtml(p.address)}<br/>${escapeHtml(p.city)}, ${escapeHtml(p.state)}</div>` +
+                `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);font-variant-numeric:tabular-nums;">` +
+                  `<div><span style="color:#94a3b8;font-size:10.5px;display:block;">PRICE</span><strong>$${Number(p.retail_price_usd).toFixed(3)}/gal</strong></div>` +
+                  `<div><span style="color:#94a3b8;font-size:10.5px;display:block;">STOP COST</span><strong style="color:#34d399;">$${Number(p.stop_cost_usd).toFixed(2)}</strong></div>` +
+                  `<div><span style="color:#94a3b8;font-size:10.5px;display:block;">BUY AMOUNT</span><strong>${Number(p.gallons_to_buy).toFixed(2)} gal</strong></div>` +
+                  `<div><span style="color:#94a3b8;font-size:10.5px;display:block;">ROUTE MILE</span><strong>${Number(p.route_mile).toFixed(1)} mi</strong></div>` +
+                `</div>` +
+              `</div>`;
+            const marker = L.marker([lat, lon], {
+              icon: makeDivIcon('pin-stop', String(p.stop_number)),
+              zIndexOffset: 500 + p.stop_number
+            }).addTo(routeLayerGroup).bindPopup(popupHtml);
+            stopMarkers.push(marker);
+          }
+        });
+      }
+
+      function focusStop(idx) {
+        const marker = stopMarkers[idx];
+        if (!marker) return;
+        stopsListEl.querySelectorAll('.stop-card').forEach((c, i) => {
+          c.classList.toggle('active', i === idx);
+        });
+        map.flyTo(marker.getLatLng(), 11, { duration: 0.7 });
+        marker.openPopup();
+      }
+
+      async function runRoutePlan(startVal, finishVal) {
+        errorBanner.classList.remove('visible');
+        submitBtn.classList.add('loading');
+        submitBtn.disabled = true;
+        submitLabel.textContent = 'Calculating Optimal Route...';
+
+        try {
+          const resp = await fetch('/api/v1/route-fuel/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              start: startVal,
+              finish: finishVal,
+              max_range_miles: Number(rangeInput.value) || 500,
+              mpg: Number(mpgInput.value) || 10,
+              corridor_miles: Number(corridorInput.value) || 5
+            })
+          });
+          const body = await resp.json();
+          if (!resp.ok) {
+            throw new Error(body.error || `Request failed (HTTP ${resp.status})`);
+          }
+          renderRoute(body, true);
+        } catch (err) {
+          errorBanner.textContent = err.message || 'Unable to compute optimal route.';
+          errorBanner.classList.add('visible');
+        } finally {
+          submitBtn.classList.remove('loading');
+          submitBtn.disabled = false;
+          submitLabel.textContent = 'Optimize Fuel Route';
+        }
+      }
+
+      // Searchable Location Comboboxes (Start & Finish)
+      const DEFAULT_CITIES = [
+        { label: 'New York, NY', state: 'NY' },
+        { label: 'Los Angeles, CA', state: 'CA' },
+        { label: 'Chicago, IL', state: 'IL' },
+        { label: 'Houston, TX', state: 'TX' },
+        { label: 'Phoenix, AZ', state: 'AZ' },
+        { label: 'San Francisco, CA', state: 'CA' },
+        { label: 'Seattle, WA', state: 'WA' },
+        { label: 'Denver, CO', state: 'CO' },
+        { label: 'Austin, TX', state: 'TX' },
+        { label: 'Dallas, TX', state: 'TX' },
+        { label: 'Miami, FL', state: 'FL' },
+        { label: 'Atlanta, GA', state: 'GA' },
+        { label: 'Boston, MA', state: 'MA' },
+        { label: 'Las Vegas, NV', state: 'NV' },
+        { label: 'Portland, OR', state: 'OR' },
+        { label: 'Nashville, TN', state: 'TN' },
+        { label: 'New Orleans, LA', state: 'LA' },
+        { label: 'Salt Lake City, UT', state: 'UT' },
+        { label: 'Oklahoma City, OK', state: 'OK' },
+        { label: 'Washington, DC', state: 'DC' },
+        { label: 'San Diego, CA', state: 'CA' },
+        { label: 'San Antonio, TX', state: 'TX' },
+        { label: 'Philadelphia, PA', state: 'PA' },
+        { label: 'Minneapolis, MN', state: 'MN' },
+        { label: 'Charlotte, NC', state: 'NC' },
+        { label: 'Indianapolis, IN', state: 'IN' },
+        { label: 'Albuquerque, NM', state: 'NM' },
+        { label: 'Kansas City, MO', state: 'MO' },
+        { label: 'Omaha, NE', state: 'NE' },
+        { label: 'Boise, ID', state: 'ID' }
+      ];
+      const suggestCache = new Map();
+      suggestCache.set('', DEFAULT_CITIES);
+
+      function createCombobox(inputEl, dropdownEl, toggleBtn) {
+        let items = [];
+        let highlightedIdx = -1;
+        let debounceTimer = null;
+        let abortCtrl = null;
+
+        function setOpen(open) {
+          dropdownEl.classList.toggle('open', open);
+          inputEl.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (toggleBtn) toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+
+        function renderOptions(list) {
+          items = list;
+          highlightedIdx = -1;
+          if (!list.length) {
+            dropdownEl.innerHTML = '<div class="combo-empty">No matching USA city found. You can also enter a 5-digit ZIP or lat,lon.</div>';
+            return;
+          }
+          dropdownEl.innerHTML = list.map((item, idx) => `
+            <button type="button" class="combo-option" role="option" data-idx="${idx}">
+              <span class="combo-option-label">${escapeHtml(item.label)}</span>
+              ${item.state ? `<span class="combo-option-state">${escapeHtml(item.state)}</span>` : ''}
+            </button>
+          `).join('');
+          dropdownEl.querySelectorAll('.combo-option').forEach((opt) => {
+            opt.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+              selectItem(items[Number(opt.dataset.idx)]);
+            });
+          });
+        }
+
+        function updateHighlight() {
+          dropdownEl.querySelectorAll('.combo-option').forEach((opt, idx) => {
+            opt.classList.toggle('highlighted', idx === highlightedIdx);
+            if (idx === highlightedIdx) opt.scrollIntoView({ block: 'nearest' });
+          });
+        }
+
+        function selectItem(item) {
+          if (!item) return;
+          inputEl.value = item.value || item.label;
+          setOpen(false);
+          inputEl.focus();
+        }
+
+        async function loadSuggestions(query) {
+          const q = (query || '').trim();
+          const key = q.toLowerCase();
+          if (suggestCache.has(key)) {
+            renderOptions(suggestCache.get(key));
+            return;
+          }
+          if (abortCtrl) abortCtrl.abort();
+          abortCtrl = new AbortController();
+          try {
+            const resp = await fetch(`/api/v1/locations/?q=${encodeURIComponent(q)}&limit=12`, {
+              signal: abortCtrl.signal
+            });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            const list = data.results || [];
+            suggestCache.set(key, list);
+            renderOptions(list);
+          } catch (err) {
+            if (err.name !== 'AbortError') {
+              const filtered = DEFAULT_CITIES.filter((c) => c.label.toLowerCase().includes(key));
+              renderOptions(filtered);
+            }
+          }
+        }
+
+        inputEl.addEventListener('focus', () => {
+          setOpen(true);
+          renderOptions(suggestCache.get(inputEl.value.trim().toLowerCase()) || DEFAULT_CITIES);
+        });
+
+        inputEl.addEventListener('input', () => {
+          setOpen(true);
+          const q = inputEl.value.trim();
+          clearTimeout(debounceTimer);
+          if (!q) {
+            renderOptions(DEFAULT_CITIES);
+            return;
+          }
+          debounceTimer = setTimeout(() => loadSuggestions(q), 110);
+        });
+
+        inputEl.addEventListener('keydown', (e) => {
+          const isOpen = dropdownEl.classList.contains('open');
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!isOpen) { setOpen(true); return; }
+            if (items.length) {
+              highlightedIdx = (highlightedIdx + 1) % items.length;
+              updateHighlight();
+            }
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (!isOpen || !items.length) return;
+            highlightedIdx = (highlightedIdx - 1 + items.length) % items.length;
+            updateHighlight();
+          } else if (e.key === 'Enter' && isOpen && highlightedIdx >= 0 && items[highlightedIdx]) {
+            e.preventDefault();
+            selectItem(items[highlightedIdx]);
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+          }
+        });
+
+        if (toggleBtn) {
+          toggleBtn.addEventListener('click', () => {
+            const willOpen = !dropdownEl.classList.contains('open');
+            setOpen(willOpen);
+            if (willOpen) {
+              inputEl.focus();
+              renderOptions(suggestCache.get(inputEl.value.trim().toLowerCase()) || DEFAULT_CITIES);
+            }
+          });
+        }
+
+        document.addEventListener('click', (e) => {
+          if (!inputEl.parentElement.contains(e.target)) {
+            setOpen(false);
+          }
+        });
+      }
+
+      createCombobox(
+        startInput,
+        document.getElementById('start-dropdown'),
+        document.querySelector('.dropdown-toggle-btn[data-target="start"]')
+      );
+      createCombobox(
+        finishInput,
+        document.getElementById('finish-dropdown'),
+        document.querySelector('.dropdown-toggle-btn[data-target="finish"]')
+      );
+
+      // Event bindings
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const s = startInput.value.trim();
+        const f = finishInput.value.trim();
+        if (!s || !f) {
+          errorBanner.textContent = 'Please enter both a USA start and finish location.';
+          errorBanner.classList.add('visible');
+          return;
+        }
+        runRoutePlan(s, f);
+      });
+
+      document.getElementById('swap-btn').addEventListener('click', () => {
+        const tmp = startInput.value;
+        startInput.value = finishInput.value;
+        finishInput.value = tmp;
+      });
+
+      document.getElementById('advanced-toggle').addEventListener('click', () => {
+        document.getElementById('advanced-panel').classList.toggle('open');
+      });
+
+      document.querySelectorAll('.quick-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          startInput.value = chip.dataset.start;
+          finishInput.value = chip.dataset.finish;
+          runRoutePlan(chip.dataset.start, chip.dataset.finish);
+        });
+      });
+
+      document.querySelectorAll('.theme-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const themeKey = btn.dataset.theme;
+          const cfg = TILES[themeKey];
+          if (!cfg) return;
+          document.querySelectorAll('.theme-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          map.removeLayer(activeTileLayer);
+          activeTileLayer = L.tileLayer(cfg.url, {
+            maxZoom: 18,
+            attribution: cfg.attribution,
+            crossOrigin: Boolean(cfg.crossOrigin)
+          }).addTo(map);
+        });
+      });
+
+      document.getElementById('fit-btn').addEventListener('click', () => {
+        if (routeBounds) {
+          map.fitBounds(routeBounds, { paddingTopLeft: [464, 60], paddingBottomRight: [56, 56], maxZoom: 12 });
+        } else {
+          map.setView([39.5, -98.35], 4);
+        }
+      });
+
+      document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
+        sidebarEl.classList.toggle('collapsed');
+      });
+
+      document.getElementById('share-btn').addEventListener('click', async () => {
+        const btn = document.getElementById('share-btn');
+        try {
+          await navigator.clipboard.writeText(window.location.href);
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = 'Copy Link'; }, 1600);
+        } catch (_) {
+          btn.textContent = window.location.search ? 'URL Ready' : 'No Route';
+          setTimeout(() => { btn.textContent = 'Copy Link'; }, 1600);
+        }
+      });
+
+      document.getElementById('geojson-btn').addEventListener('click', () => {
+        if (!currentPayload) return;
+        const blob = new Blob([JSON.stringify(currentPayload.route_map.geojson, null, 2)], {
+          type: 'application/geo+json'
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'tankhop-route.geojson';
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      // If server rendered an initial route payload via ?start=...&finish=..., draw it immediately;
+      // otherwise auto-load the default pre-filled start & finish cities on initial visit.
+      const initialEl = document.getElementById('route-payload');
+      if (initialEl) {
+        try {
+          const initialData = JSON.parse(initialEl.textContent);
+          renderRoute(initialData, false);
+        } catch (err) {
+          console.error('Failed to parse initial route payload:', err);
+        }
+      } else if (startInput.value.trim() && finishInput.value.trim()) {
+        runRoutePlan(startInput.value.trim(), finishInput.value.trim());
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TankHop — {{ error_title }}</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: rgba(15, 23, 42, 0.92);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #1e293b 0%, var(--bg) 60%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid rgba(244, 63, 94, 0.38);
+      border-radius: 16px;
+      padding: 28px 30px;
+      max-width: 480px;
+      width: 100%;
+      box-shadow: 0 24px 60px rgba(2, 6, 23, 0.6);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #fda4af;
+      background: rgba(244, 63, 94, 0.16);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      border-radius: 999px;
+      padding: 4px 10px;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 10px 0; font-size: 21px; color: var(--text); }
+    p { margin: 0 0 20px 0; color: var(--muted); line-height: 1.55; font-size: 14px; }
+    .back-btn {
+      display: inline-block;
+      text-decoration: none;
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 700;
+      padding: 10px 18px;
+      border-radius: 10px;
+      transition: filter 0.15s ease;
+    }
+    .back-btn:hover { filter: brightness(1.1); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">TankHop Planner</span>
+    <h1>{{ error_title }}</h1>
+    <p>{{ error_message }}</p>
+    <a class="back-btn" href="/">&larr; Back to Route Planner</a>
+  </div>
+</body>
+</html>
