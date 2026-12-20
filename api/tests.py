@@ -1,5 +1,6 @@
 import polyline
 from django.test import TestCase, override_settings
+from django.test.utils import override_script_prefix
 from rest_framework.test import APIClient
 
 from routing.services import RoutingService
@@ -151,6 +152,25 @@ class RouteFuelAPITests(TestCase):
             self.assertIn('.tankhop-pin.pin-start', html)
             self.assertIn('start-dropdown', html)
             self.assertIn('finish-dropdown', html)
+
+    @override_settings(FORCE_SCRIPT_NAME='/ext/tankhop')
+    def test_map_page_urls_respect_script_name_prefix(self):
+        with override_script_prefix('/ext/tankhop/'):
+            resp = self.client.get('/')
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+
+        self.assertIn('data-map-url="/ext/tankhop/api/v1/route-fuel/map"', html)
+        self.assertIn('data-route-fuel-url="/ext/tankhop/api/v1/route-fuel/"', html)
+        self.assertIn('data-locations-url="/ext/tankhop/api/v1/locations/"', html)
+        self.assertIn(
+            'href="/ext/tankhop/static/api/vendor/leaflet/leaflet.css"',
+            html,
+        )
+        self.assertIn(
+            'jsonLinkEl.href = `${document.body.dataset.routeFuelUrl}?',
+            html,
+        )
 
     @override_settings(MAPTILER_API_KEY='test-mt-key')
     def test_map_page_enables_maptiler_themes_when_key_configured(self):

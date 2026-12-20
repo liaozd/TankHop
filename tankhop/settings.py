@@ -177,7 +177,9 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SECURE_CONTENT_TYPE_NOSNIFF = True
-    X_FRAME_OPTIONS = 'DENY'
+    # The planner is shown inside the Anthology portfolio's embed page on the
+    # same origin (path-mounted behind its login); other origins stay blocked.
+    X_FRAME_OPTIONS = 'SAMEORIGIN'
 
 _csrf_origins = os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').strip()
 if _csrf_origins:
@@ -221,6 +223,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Serve under a path prefix (a reverse proxy forwards and strips it), e.g.
+# DJANGO_FORCE_SCRIPT_NAME=/ext/tankhop. Every URL the pages emit then
+# carries the prefix.
+FORCE_SCRIPT_NAME = os.environ.get('DJANGO_FORCE_SCRIPT_NAME', '').strip() or None
 
 
 # Email

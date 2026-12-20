@@ -7,7 +7,7 @@
   <title>{% if payload %}TankHop — {{ payload.start.label }} to {{ payload.finish.label }}{% else %}TankHop — USA Optimal Fuel Route Planner{% endif %}</title>
   <link
     rel="stylesheet"
-    href="/static/api/vendor/leaflet/leaflet.css"
+    href="{% url 'leaflet-css' %}"
   />
   <style>
     :root {
@@ -884,7 +884,7 @@
     }
   </style>
 </head>
-<body>
+<body data-map-url="{% url 'api:route-fuel-map' %}" data-route-fuel-url="{% url 'api:route-fuel' %}" data-locations-url="{% url 'api:locations' %}">
   <div id="map"></div>
 
   <!-- Floating Left Sidebar -->
@@ -911,7 +911,7 @@
     </div>
 
     <div class="sidebar-scroll">
-      <form id="planner-form" class="planner-form" method="get" action="/api/v1/route-fuel/map" autocomplete="off">
+      <form id="planner-form" class="planner-form" method="get" action="{% url 'api:route-fuel-map' %}" autocomplete="off">
         <div class="inputs-group">
           <div class="input-row" id="start-combo">
             <span class="pin-indicator pin-start" title="Start"></span>
@@ -1097,7 +1097,7 @@
         <div class="result-footer">
           <div id="meta-strip" class="meta-strip"></div>
           <div class="action-row">
-            <a id="json-link" class="action-btn" href="/api/v1/route-fuel/" target="_blank" rel="noopener">Raw JSON</a>
+            <a id="json-link" class="action-btn" href="{% url 'api:route-fuel' %}" target="_blank" rel="noopener">Raw JSON</a>
             <button type="button" id="share-btn" class="action-btn">Copy Link</button>
             <button type="button" id="geojson-btn" class="action-btn">GeoJSON</button>
           </div>
@@ -1140,7 +1140,7 @@
   {{ payload|json_script:"route-payload" }}
   {% endif %}
 
-  <script src="/static/api/vendor/leaflet/leaflet.js"></script>
+  <script src="{% url 'leaflet-js' %}"></script>
   <script>
     (function () {
       const toolbarEl = document.getElementById('map-toolbar');
@@ -1300,10 +1300,10 @@
             mpg: String(data.summary.vehicle_mpg),
             corridor_miles: corridorInput.value || '5.0'
           });
-          window.history.replaceState(null, '', `/api/v1/route-fuel/map?${params.toString()}`);
+          window.history.replaceState(null, '', `${document.body.dataset.mapUrl}?${params.toString()}`);
         }
 
-        jsonLinkEl.href = `/api/v1/route-fuel/?${new URLSearchParams({
+        jsonLinkEl.href = `${document.body.dataset.routeFuelUrl}?${new URLSearchParams({
           start: data.start.query,
           finish: data.finish.query,
           max_range_miles: String(data.summary.vehicle_max_range_miles),
@@ -1435,7 +1435,7 @@
         submitLabel.textContent = 'Calculating Optimal Route...';
 
         try {
-          const resp = await fetch('/api/v1/route-fuel/', {
+          const resp = await fetch(document.body.dataset.routeFuelUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1554,7 +1554,7 @@
           if (abortCtrl) abortCtrl.abort();
           abortCtrl = new AbortController();
           try {
-            const resp = await fetch(`/api/v1/locations/?q=${encodeURIComponent(q)}&limit=12`, {
+            const resp = await fetch(`${document.body.dataset.locationsUrl}?q=${encodeURIComponent(q)}&limit=12`, {
               signal: abortCtrl.signal
             });
             if (!resp.ok) return;

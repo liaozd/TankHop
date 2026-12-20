@@ -49,6 +49,7 @@ TankHop makes **1 external routing call** per uncached route (0 calls on cache h
 | `OSRM_BASE_URL` | `https://router.project-osrm.org` | OSRM server base URL (point to a self-hosted Docker OSRM container for production). |
 | `ROUTING_TIMEOUT_SECONDS` | `10.0` | Upstream routing HTTP timeout in seconds. |
 | `ROUTE_CACHE_DECIMALS` | `4` | Coordinate rounding precision (~11 m) for SQLite route cache keys. |
+| `DJANGO_FORCE_SCRIPT_NAME` | *(empty)* | URL prefix when hosted behind a proxy that strips it (e.g. `/ext/tankhop`). |
 
 ## Running with Docker (Recommended)
 
