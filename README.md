@@ -2,6 +2,8 @@
 
 Fast USA route & cost-optimal fuel stop planning API built with latest stable Django and SQLite.
 
+![TankHop interactive route planner with an optimized New York to San Francisco fuel route](docs/images/route-planner.png)
+
 Given a start and finish location within the contiguous United States, TankHop fetches the driving route in at most **1 external routing API call** (and 0 calls on repeated trips via SQLite route caching), matches fuel stations along the route corridor from an imported fuel-price catalog, computes the globally optimal multi-stop fueling plan under a **500-mile** maximum range and **10 MPG** fuel efficiency, and returns both structured JSON (with GeoJSON + encoded polyline) and a key-free interactive Leaflet/OpenStreetMap HTML map.
 
 ## Project Structure
