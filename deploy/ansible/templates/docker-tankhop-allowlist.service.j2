@@ -1,0 +1,15 @@
+# Managed by Ansible — re-apply the DOCKER-USER allow-list rule at boot.
+# Docker recreates an empty DOCKER-USER chain on fresh starts; without this
+# unit the published app port would be open to everyone after a reboot.
+[Unit]
+Description=Re-apply TankHop DOCKER-USER allow-list rule
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -ec 'iptables -w -N TANKHOP-UPSTREAM-PROXY 2>/dev/null || true; iptables -w -F TANKHOP-UPSTREAM-PROXY; iptables -w -A TANKHOP-UPSTREAM-PROXY -s {{ tankhop_proxy_allow_cidr }} -j RETURN; iptables -w -A TANKHOP-UPSTREAM-PROXY -j DROP; iptables -w -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ tankhop_nginx_port }} --ctdir ORIGINAL -j TANKHOP-UPSTREAM-PROXY || iptables -w -I DOCKER-USER 1 -p tcp -m conntrack --ctorigdstport {{ tankhop_nginx_port }} --ctdir ORIGINAL -j TANKHOP-UPSTREAM-PROXY'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

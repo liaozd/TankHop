@@ -88,15 +88,18 @@ docker compose down -v             # stop and wipe persisted SQLite volume
 
 ## Automated Remote Deployment with Ansible
 
-Reusable Ansible playbooks live under `deploy/ansible/` to deploy the Dockerized TankHop stack + an isolated Nginx Basic Auth sidecar (zero host Nginx / port 80 conflict) to any Linux server with Docker Compose v2.
+Reusable Ansible playbooks live under `deploy/ansible/` to deploy the Dockerized TankHop to any Linux server with Docker Compose v2. Two access modes via `tankhop_access_mode`:
 
-All real server addresses and Basic Auth credentials are kept strictly in git-ignored local files:
+- `basic_auth` — app container + an isolated Nginx Basic Auth sidecar (zero host Nginx / port 80 conflict).
+- `upstream_proxy` — single container only: the app port is published and a DOCKER-USER firewall rule allows connections from one entry server's address only (`tankhop_proxy_allow_cidr`). The entry server terminates sessions (e.g. path-mounts TankHop behind another site's login), sends its own address as `Host` (include it in `DJANGO_ALLOWED_HOSTS`), and strips `/ext/tankhop/` before forwarding, so TankHop serves its pages under that path prefix via `DJANGO_FORCE_SCRIPT_NAME`.
+
+All real server addresses, passwords and API keys are kept strictly in git-ignored local files:
 
 ```bash
 cp deploy/ansible/inventory.example.ini deploy/ansible/inventory.local.ini
 mkdir -p deploy/ansible/group_vars
 cp deploy/ansible/group_vars/all.example.yml deploy/ansible/group_vars/all.yml
-# Edit inventory.local.ini and group_vars/all.yml with your server & Basic Auth password
+# Edit inventory.local.ini and group_vars/all.yml with your server & secrets
 
 uvx --python 3.12 --from 'ansible-core<2.17' \
   env ANSIBLE_CONFIG=deploy/ansible/ansible.cfg \
@@ -105,8 +108,9 @@ uvx --python 3.12 --from 'ansible-core<2.17' \
 
 What the playbook automates:
 - Syncs application files and optional fuel CSV to `/opt/tankhop` and generates a persistent Django `SECRET_KEY`.
-- Builds and starts `tankhop-api` (Gunicorn + SQLite WAL persisted in a named Docker volume) + `tankhop-nginx` sidecar exposing the configured port with HTTP Basic Auth (`openssl passwd -apr1`).
-- Automatically verifies unauthenticated requests return `401 Unauthorized` and authenticated requests return `200 OK`.
+- `basic_auth`: builds and starts `tankhop-api` + `tankhop-nginx` sidecar exposing the configured port with HTTP Basic Auth (`openssl passwd -apr1`).
+- `upstream_proxy`: builds and starts the single `tankhop-api` container and installs the DOCKER-USER allow-list rule (matched on the connection's ORIGINAL destination port and request direction only — DNAT rewrites dport before DOCKER-USER runs, and replies share the original tuple), plus a systemd unit that re-applies the rule after a reboot.
+- Automatically verifies the deployment (401 behind Basic Auth, in-container health, and so on).
 
 ## Running Locally (without Docker)
 

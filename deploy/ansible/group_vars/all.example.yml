@@ -7,10 +7,12 @@ tankhop_app_port: 18000
 
 # Access mode of the Nginx sidecar:
 #   basic_auth     — direct access, shared password (needs tankhop_basic_auth_*)
-#   upstream_proxy — only tankhop_proxy_allow_cidr may connect; the app is
-#                    mounted under a path of another site that enforces login
-#                    (set tankhop_bind_host to 127.0.0.1 so the app port
-#                    itself is not reachable from outside)
+#   upstream_proxy — no sidecar at all: the app port is published and a
+#                    DOCKER-USER firewall rule allows only
+#                    tankhop_proxy_allow_cidr (the entry server that enforces
+#                    the platform login); tankhop_bind_host must be 0.0.0.0
+#                    and the app's DJANGO_ALLOWED_HOSTS must include the
+#                    address the entry server sends as Host (its own address)
 tankhop_access_mode: basic_auth
 tankhop_proxy_allow_cidr: ""
 # Path prefix the app is served under (upstream_proxy), e.g. "/ext/tankhop"

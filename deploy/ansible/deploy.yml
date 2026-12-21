@@ -41,6 +41,7 @@
         that:
           - tankhop_access_mode in ['basic_auth', 'upstream_proxy']
           - tankhop_access_mode != 'upstream_proxy' or tankhop_proxy_allow_cidr | length > 0
+          - tankhop_access_mode != 'upstream_proxy' or tankhop_proxy_allow_cidr is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$')
           - tankhop_access_mode != 'basic_auth' or tankhop_basic_auth_password is defined
           - tankhop_access_mode != 'basic_auth' or (tankhop_basic_auth_password | string | length) >= 8
           - tankhop_access_mode != 'basic_auth' or tankhop_basic_auth_password != "CHANGE_ME_STRONG_PASSWORD"
@@ -207,6 +208,7 @@
         dest: "{{ tankhop_app_dir }}/nginx/tankhop.conf"
         mode: "0644"
       register: nginx_conf_file
+      when: tankhop_access_mode == 'basic_auth'
 
     - name: Write Docker Compose Nginx sidecar override
       ansible.builtin.template:
@@ -214,13 +216,127 @@
         dest: "{{ tankhop_app_dir }}/docker-compose.nginx.yml"
         mode: "0644"
       register: nginx_compose_file
+      when: tankhop_access_mode == 'basic_auth'
+
+    # upstream_proxy: the entry server's firewall is the access control; no
+    # sidecar. Remove leftovers from a previous basic_auth deployment.
+    - name: Remove sidecar leftovers from a previous basic_auth deployment
+      ansible.builtin.file:
+        path: "{{ tankhop_app_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - nginx/tankhop.conf
+        - nginx/.htpasswd
+        - docker-compose.nginx.yml
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    # Docker-published ports bypass INPUT; filter them in DOCKER-USER. A
+    # dedicated chain lets us update or remove this policy without stale rules.
+    - name: Allow only the entry server in the DOCKER-USER chain
+      ansible.builtin.shell: |
+        set -euo pipefail
+        CHAIN="TANKHOP-UPSTREAM-PROXY"
+        iptables -w -nL DOCKER-USER >/dev/null
+        iptables -w -N "$CHAIN" 2>/dev/null || iptables -w -nL "$CHAIN" >/dev/null
+        if iptables -w -C "$CHAIN" -s "{{ tankhop_proxy_allow_cidr }}" -j RETURN 2>/dev/null \
+          && iptables -w -C "$CHAIN" -j DROP 2>/dev/null \
+          && [ "$(iptables -w -S "$CHAIN" | grep -c "^-A $CHAIN")" -eq 2 ]; then
+          echo "POLICY_PRESENT"
+        else
+          iptables -w -F "$CHAIN"
+          iptables -w -A "$CHAIN" -s "{{ tankhop_proxy_allow_cidr }}" -j RETURN
+          iptables -w -A "$CHAIN" -j DROP
+          echo "POLICY_UPDATED"
+        fi
+        JUMP="-p tcp -m conntrack --ctorigdstport {{ tankhop_nginx_port }} --ctdir ORIGINAL -j $CHAIN"
+        if iptables -w -C DOCKER-USER $JUMP 2>/dev/null; then
+          echo "JUMP_PRESENT"
+        else
+          iptables -w -I DOCKER-USER 1 $JUMP
+          echo "JUMP_INSERTED"
+        fi
+      args:
+        executable: /bin/bash
+      register: dockeruser_rule
+      changed_when: >-
+        'POLICY_UPDATED' in dockeruser_rule.stdout or
+        'JUMP_INSERTED' in dockeruser_rule.stdout
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    # The rule lives in memory only; re-apply it at boot after Docker created
+    # the chain (a fresh boot starts with an empty DOCKER-USER). Note: DNAT has
+    # already rewritten the packet's dport to the container port by the time
+    # DOCKER-USER evaluates it, so the filter keys on the connection's ORIGINAL
+    # destination port; --ctdir ORIGINAL keeps replies (whose source is the
+    # container address) out of the drop rule.
+    - name: Install the boot-time re-apply unit for the allow-list rule
+      ansible.builtin.template:
+        src: templates/docker-tankhop-allowlist.service.j2
+        dest: /etc/systemd/system/docker-tankhop-allowlist.service
+        mode: "0644"
+      register: allowlist_unit
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    - name: Enable the boot-time re-apply unit
+      ansible.builtin.systemd:
+        name: docker-tankhop-allowlist
+        enabled: true
+        daemon_reload: "{{ allowlist_unit.changed | default(false) }}"
+      when: tankhop_access_mode == 'upstream_proxy'
+
+    - name: Check for an existing upstream proxy allow-list unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/docker-tankhop-allowlist.service
+      register: existing_allowlist_unit
+      when: tankhop_access_mode == 'basic_auth'
+
+    - name: Disable the upstream proxy allow-list unit in basic auth mode
+      ansible.builtin.systemd:
+        name: docker-tankhop-allowlist
+        state: stopped
+        enabled: false
+        daemon_reload: true
+      when:
+        - tankhop_access_mode == 'basic_auth'
+        - existing_allowlist_unit.stat.exists
+
+    - name: Remove upstream proxy allow-list unit in basic auth mode
+      ansible.builtin.file:
+        path: /etc/systemd/system/docker-tankhop-allowlist.service
+        state: absent
+      when: tankhop_access_mode == 'basic_auth'
+
+    - name: Remove upstream proxy firewall allow-list in basic auth mode
+      ansible.builtin.shell: |
+        set -euo pipefail
+        CHAIN="TANKHOP-UPSTREAM-PROXY"
+        if iptables -w -nL DOCKER-USER >/dev/null 2>&1; then
+          JUMP="-p tcp -m conntrack --ctorigdstport {{ tankhop_nginx_port }} --ctdir ORIGINAL -j $CHAIN"
+          while iptables -w -C DOCKER-USER $JUMP 2>/dev/null; do
+            iptables -w -D DOCKER-USER $JUMP
+            echo "REMOVED"
+          done
+        fi
+        if iptables -w -nL "$CHAIN" >/dev/null 2>&1; then
+          iptables -w -F "$CHAIN"
+          iptables -w -X "$CHAIN"
+          echo "REMOVED"
+        fi
+      args:
+        executable: /bin/bash
+      register: removed_allowlist
+      changed_when: "'REMOVED' in removed_allowlist.stdout"
+      when: tankhop_access_mode == 'basic_auth'
 
     # -------------------------------------------------------------------------
     # 4. Build and start TankHop + Nginx access sidecar via Docker Compose
     # -------------------------------------------------------------------------
-    - name: Build and start TankHop and Nginx sidecar via Docker Compose
+    - name: Build and start TankHop via Docker Compose
       ansible.builtin.command:
-        cmd: docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build --remove-orphans
+        cmd: >-
+          docker compose
+          {% if tankhop_access_mode == 'basic_auth' %}-f docker-compose.yml -f docker-compose.nginx.yml{% else %}-f docker-compose.yml{% endif %}
+          up -d --build --remove-orphans
         chdir: "{{ tankhop_app_dir }}"
       environment:
         PYPI_INDEX_URL: "{{ tankhop_pypi_index_url }}"
@@ -236,6 +352,7 @@
         cmd: docker compose -f docker-compose.yml -f docker-compose.nginx.yml exec -T nginx nginx -s reload
         chdir: "{{ tankhop_app_dir }}"
       when:
+        - tankhop_access_mode == 'basic_auth'
         - htpasswd_file.changed or nginx_conf_file.changed
         - not (compose_up.changed)
 
@@ -263,6 +380,7 @@
       register: fw_result
       changed_when: "'ADDED' in fw_result.stdout"
       when:
+        - tankhop_access_mode == 'basic_auth'
         - tankhop_manage_firewall | bool
         - (firewalld_state.stdout | default('') | trim) == 'running'
 
@@ -280,26 +398,20 @@
       delay: 2
       when: tankhop_access_mode == 'basic_auth'
 
-    # The host itself is not on the allow-list, so it is refused like any
-    # other stray client; the app is reached directly on its loopback port.
-    - name: Verify requests from non-allowed clients are refused
-      ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ tankhop_nginx_port }}/"
-        method: GET
-        status_code: 403
-      register: refused_probe
-      until: refused_probe.status == 403
+    # Refusal for outside clients cannot be probed from this host: the
+    # allow-list blocks the host's own source addresses too, so health is
+    # probed inside the container and refusal from the entry server.
+    - name: Verify the app answers health inside the container
+      ansible.builtin.command:
+        cmd: >-
+          docker compose -f docker-compose.yml exec -T tankhop
+          python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/', timeout=5).read().decode())"
+        chdir: "{{ tankhop_app_dir }}"
+      register: loopback_health_probe
+      changed_when: false
+      until: loopback_health_probe.stdout is search('status.{0,3}ok')
       retries: 15
       delay: 2
-      when: tankhop_access_mode == 'upstream_proxy'
-
-    - name: Verify the app answers health on its loopback port
-      ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ tankhop_app_port }}/api/v1/health/"
-        method: GET
-        status_code: 200
-        return_content: true
-      register: loopback_health_probe
       when: tankhop_access_mode == 'upstream_proxy'
 
     - name: Verify authenticated request through Nginx returns 200 health JSON
@@ -330,6 +442,6 @@
       ansible.builtin.debug:
         msg:
           - "TankHop deployed successfully (access mode: {{ tankhop_access_mode }})"
-          - "Listening port: {{ tankhop_nginx_port }}{% if tankhop_access_mode == 'basic_auth' %} (Basic Auth user: {{ tankhop_basic_auth_user }}){% else %} (only {{ tankhop_proxy_allow_cidr }} may connect){% endif %}"
+          - "Listening port: {{ tankhop_nginx_port }}{% if tankhop_access_mode == 'basic_auth' %} (Basic Auth user: {{ tankhop_basic_auth_user }}){% else %} (DOCKER-USER allows only {{ tankhop_proxy_allow_cidr }}){% endif %}"
           - "Health check: {{ (auth_health_probe.json if tankhop_access_mode == 'basic_auth' else loopback_health_probe.json) | default({}) }}"
           - "Refused-client status: HTTP {{ (unauth_probe.status if tankhop_access_mode == 'basic_auth' else refused_probe.status) | default('n/a') }}"
